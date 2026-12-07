@@ -118,29 +118,40 @@ class SlidingWindowLimiter:
 limiter = SlidingWindowLimiter()
 
 
+def enforce_limit(request: Request, scope: str, limit_setting: str, window_seconds: int = 60) -> None:
+    """Record one event for ``scope`` and raise 429 if the client is over budget.
+
+    The imperative form of :func:`rate_limited`, callable from inside a handler
+    rather than as a pre-handler dependency. Used by the login route to count
+    only FAILED attempts, so a burst of valid logins from one IP is never
+    throttled while password guessing still is.
+    """
+    settings = get_settings()
+    if not settings.rate_limit_enabled:
+        return
+
+    client = request.client.host if request.client else "unknown"
+    limit = getattr(settings, limit_setting)
+    retry_after = limiter.hit(f"{scope}:{client}", limit, window_seconds)
+    if retry_after is not None:
+        logger.warning(
+            "rate limited scope=%s client=%s xff=%r retry_after=%.0fs",
+            scope,
+            client,
+            request.headers.get("x-forwarded-for"),
+            retry_after,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests, try again later",
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+        )
+
+
 def rate_limited(scope: str, limit_setting: str, window_seconds: int = 60):
     """Build a FastAPI dependency enforcing the limit named by ``limit_setting``."""
 
     async def dependency(request: Request) -> None:
-        settings = get_settings()
-        if not settings.rate_limit_enabled:
-            return
-
-        client = request.client.host if request.client else "unknown"
-        limit = getattr(settings, limit_setting)
-        retry_after = limiter.hit(f"{scope}:{client}", limit, window_seconds)
-        if retry_after is not None:
-            logger.warning(
-                "rate limited scope=%s client=%s xff=%r retry_after=%.0fs",
-                scope,
-                client,
-                request.headers.get("x-forwarded-for"),
-                retry_after,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many requests, try again later",
-                headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
-            )
+        enforce_limit(request, scope, limit_setting, window_seconds)
 
     return dependency

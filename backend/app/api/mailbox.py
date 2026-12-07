@@ -1,9 +1,9 @@
 """Mailbox API routes."""
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.rate_limit import rate_limited
+from app.core.rate_limit import enforce_limit, rate_limited
 from app.core.dependencies import get_current_mailbox, get_current_mailbox_session, require_creation_secret
 from app.schemas.mailbox import (
     MailboxCreate,
@@ -101,17 +101,28 @@ def create_batch(
 @router.post(
     "/login",
     response_model=TokenResponse,
-    dependencies=[Depends(rate_limited("mailbox-login", "rate_limit_login_per_minute"))],
 )
 def login_mailbox(
     payload: MailboxLogin,
+    request: Request,
     db: Session = Depends(get_db),
 ):
-    """Authenticate a mailbox."""
+    """Authenticate a mailbox.
+
+    The rate limit is applied ONLY to failed attempts (below), not as a blanket
+    pre-handler dependency. A mailbox session token lasts ~90 days and an
+    automated client may sign into dozens of DISTINCT mailboxes from one IP in a
+    burst — those are valid logins and must not be throttled. Password guessing,
+    on the other hand, produces failures, and those are what the budget counts.
+    """
     service = MailboxService(db)
     mailbox = service.authenticate_mailbox(payload.email, payload.password)
 
     if not mailbox:
+        # Count this failure against the per-IP anti-bruteforce budget; raises
+        # 429 once the client is over it. Successful logins never reach here, so
+        # they are never limited.
+        enforce_limit(request, "mailbox-login", "rate_limit_login_per_minute")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",

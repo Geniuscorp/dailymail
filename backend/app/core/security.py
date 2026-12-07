@@ -5,9 +5,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import hashlib
 import jwt
+import os
 import re
 import secrets
 import string
+import threading
 
 from app.core.config import get_settings
 
@@ -15,18 +17,36 @@ settings = get_settings()
 pwd_context = PasswordHasher()
 
 
+def _argon2_concurrency() -> int:
+    """How many Argon2 hashes/verifies may run at once (see config)."""
+    configured = getattr(settings, "argon2_max_concurrency", 0) or 0
+    if configured and configured > 0:
+        return int(configured)
+    return max(1, min(8, os.cpu_count() or 2))
+
+
+# Argon2id is memory-hard (~64 MiB each). Without a ceiling, a burst of logins
+# on the single uvicorn worker runs dozens of 64 MiB hashes at the same instant,
+# the box swaps, and nginx returns 502. This semaphore makes a burst QUEUE (each
+# verify is fast) instead of all contending for RAM at once. It never rejects —
+# callers wait a few milliseconds — so it changes timing, not behaviour.
+_argon2_gate = threading.BoundedSemaphore(_argon2_concurrency())
+
+
 def hash_password(password: str) -> str:
-    """Hash a password using Argon2id."""
-    return pwd_context.hash(password)
+    """Hash a password using Argon2id (under the concurrency gate)."""
+    with _argon2_gate:
+        return pwd_context.hash(password)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
-    try:
-        pwd_context.verify(hashed_password, plain_password)
-        return True
-    except (VerifyMismatchError, InvalidHash):
-        return False
+    """Verify a password against its hash (under the concurrency gate)."""
+    with _argon2_gate:
+        try:
+            pwd_context.verify(hashed_password, plain_password)
+            return True
+        except (VerifyMismatchError, InvalidHash):
+            return False
 
 
 ADMIN_SCOPE = "admin"

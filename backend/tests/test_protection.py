@@ -73,6 +73,37 @@ class TestRateLimiting:
         blocked = client.post("/api/mailboxes/login", json={"email": address, "password": "wrong-pass"})
         assert blocked.status_code == 429
 
+    def test_valid_logins_are_never_limited(self, monkeypatch):
+        """A burst of VALID logins from one IP must not trip the limiter.
+
+        The bot signs into many distinct mailboxes from a single home IP; those
+        are legitimate and only failed attempts should count against the budget.
+        """
+        password = "protected-pass-123"
+        address = _address("valid-burst")
+        assert _create(address, password=password).status_code == 201
+        _enable_limits(monkeypatch, login_limit=1)
+
+        # Far more successful logins than the limit — all must pass.
+        for _ in range(5):
+            ok = client.post("/api/mailboxes/login", json={"email": address, "password": password})
+            assert ok.status_code == 200
+
+    def test_successful_login_does_not_consume_failure_budget(self, monkeypatch):
+        """Valid logins interleaved with failures leave the failure budget intact."""
+        password = "protected-pass-123"
+        address = _address("mixed")
+        assert _create(address, password=password).status_code == 201
+        _enable_limits(monkeypatch, login_limit=2)
+
+        # A successful login first; it must NOT eat into the failure budget.
+        assert client.post("/api/mailboxes/login", json={"email": address, "password": password}).status_code == 200
+        # Two failures are still allowed (budget untouched by the success)...
+        for _ in range(2):
+            assert client.post("/api/mailboxes/login", json={"email": address, "password": "nope"}).status_code == 401
+        # ...the third failure is blocked.
+        assert client.post("/api/mailboxes/login", json={"email": address, "password": "nope"}).status_code == 429
+
     def test_limiter_can_be_disabled(self, monkeypatch):
         settings = get_settings()
         monkeypatch.setattr(settings, "rate_limit_enabled", False)

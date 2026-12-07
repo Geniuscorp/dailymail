@@ -37,8 +37,20 @@ class Settings(BaseSettings):
     # Abuse protection (per client IP, per process).
     rate_limit_enabled: bool = True
     rate_limit_create_per_minute: int = 10
+    # Login is limited on FAILED attempts only (see app/api/mailbox.py): a burst
+    # of VALID logins from one IP — e.g. an automated client signing into many
+    # distinct mailboxes at once — is legitimate and must never be throttled;
+    # only password guessing (which produces failures) is. So this budget counts
+    # wrong-password/unknown-mailbox attempts per IP, not successful logins.
     rate_limit_login_per_minute: int = 10
     rate_limit_webhook_per_minute: int = 120
+    # Argon2id is deliberately memory-hard (~64 MiB per hash). On the single
+    # uvicorn worker, a burst of concurrent logins each verifying a password at
+    # once spikes RAM/CPU until the box swaps and nginx times the upstream out
+    # (502). Cap how many password hashes/verifies run SIMULTANEOUSLY so a burst
+    # queues (fast) instead of knocking the service over. 0 = auto (CPU count,
+    # max 8). Requests above the cap wait a few ms; they do not fail.
+    argon2_max_concurrency: int = 0
     # When set, creating mailboxes requires the X-DailyMail-Creation-Secret header.
     mailbox_creation_secret: str = ""
 

@@ -47,8 +47,12 @@ MAILBOX_SESSION_EXPIRE_DAYS=90
 
 RATE_LIMIT_ENABLED=true
 RATE_LIMIT_CREATE_PER_MINUTE=10
+# Login limit counts FAILED attempts only; valid bulk logins are never throttled.
 RATE_LIMIT_LOGIN_PER_MINUTE=10
 RATE_LIMIT_WEBHOOK_PER_MINUTE=120
+# Max simultaneous Argon2id hashes/verifies (0 = auto: CPU count, capped at 8).
+# Keeps a login burst from spiking RAM on the single worker (502 upstream).
+ARGON2_MAX_CONCURRENCY=0
 MAILBOX_CREATION_SECRET=<random-secret>
 ```
 

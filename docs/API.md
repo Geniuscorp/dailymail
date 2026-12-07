@@ -377,7 +377,11 @@ Applied per client IP and per backend process, in a sliding one-minute window:
 
 - `POST /mailboxes` and `POST /mailboxes/batch` share one budget
   (`RATE_LIMIT_CREATE_PER_MINUTE`, default 10)
-- `POST /mailboxes/login` (`RATE_LIMIT_LOGIN_PER_MINUTE`, default 10)
+- `POST /mailboxes/login` (`RATE_LIMIT_LOGIN_PER_MINUTE`, default 10) —
+  counts **only failed attempts** (wrong password / unknown mailbox).
+  Successful logins are never counted, so a client may sign into many distinct
+  mailboxes from one IP in a burst without being throttled; only password
+  guessing (which fails) consumes the budget.
 - `POST /webhooks/inbound-email` (`RATE_LIMIT_WEBHOOK_PER_MINUTE`, default
   120) — enforced before the request body is read, so an unauthenticated
   caller can't force repeated large-payload work for free
@@ -385,6 +389,12 @@ Applied per client IP and per backend process, in a sliding one-minute window:
 Exceeding a limit returns `429` with a `Retry-After` header (seconds). Set
 `RATE_LIMIT_ENABLED=false` only for local development. Because the counters are
 in-process, each uvicorn worker keeps its own budget.
+
+Password hashing (Argon2id) is bounded by `ARGON2_MAX_CONCURRENCY` (default
+`0` = auto, i.e. the CPU count capped at 8): a burst of simultaneous logins
+queues at the hasher instead of each allocating ~64 MiB at once and pushing the
+single worker into swap (which surfaced as `502` upstream timeouts). Requests
+above the cap wait a few milliseconds; none are rejected.
 
 ## Mailbox Creation Secret
 
